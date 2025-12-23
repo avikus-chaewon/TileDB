@@ -32,6 +32,7 @@
 
 #include "tiledb/sm/consolidator/fragment_consolidator.h"
 #include "tiledb/common/logger.h"
+#include "tiledb/common/thread_pool/thread_pool.h"
 #include "tiledb/sm/array_schema/array_schema.h"
 #include "tiledb/sm/enums/array_type.h"
 #include "tiledb/sm/enums/datatype.h"
@@ -630,10 +631,26 @@ Status FragmentConsolidator::consolidate_internal(
   uint64_t reader_budget = config_.reader_weight_ * single_unit_budget;
   uint64_t writer_budget = config_.writer_weight_ * single_unit_budget;
 
-  // Prepare buffers
+  // Prepare buffers - split budget among pipeline buffers
   auto average_var_cell_sizes = array_for_reads->get_average_var_cell_sizes();
-  cw.resize_buffers(
-      stats_, config_, array_schema, average_var_cell_sizes, buffers_budget);
+  const uint32_t num_pipeline_buffers = config_.pipeline_buffers_;
+  uint64_t per_buffer_budget = buffers_budget / num_pipeline_buffers;
+
+  // Create workspaces for pipelining
+  std::vector<std::unique_ptr<FragmentConsolidationWorkspace>> workspaces;
+  if (num_pipeline_buffers > 1) {
+    workspaces.reserve(num_pipeline_buffers);
+    for (uint32_t i = 0; i < num_pipeline_buffers; ++i) {
+      workspaces.push_back(std::make_unique<FragmentConsolidationWorkspace>(
+          consolidator_memory_tracker_));
+      workspaces.back()->resize_buffers(
+          stats_, config_, array_schema, average_var_cell_sizes, per_buffer_budget);
+    }
+  } else {
+    // Use single workspace (no pipelining)
+    cw.resize_buffers(
+        stats_, config_, array_schema, average_var_cell_sizes, buffers_budget);
+  }
 
   // Create queries
   tdb_unique_ptr<Query> query_r = nullptr;
@@ -659,7 +676,11 @@ Status FragmentConsolidator::consolidate_internal(
   }
 
   // Read from one array and write to the other
-  copy_array(query_r.get(), query_w.get(), cw);
+  if (num_pipeline_buffers > 1) {
+    copy_array_pipelined(query_r.get(), query_w.get(), workspaces);
+  } else {
+    copy_array(query_r.get(), query_w.get(), cw);
+  }
 
   // Finalize write query
   auto st = query_w->finalize();
@@ -714,6 +735,79 @@ void FragmentConsolidator::copy_array(
     // WRITE
     throw_if_not_ok(query_w->submit());
   } while (query_r->status() == QueryStatus::INCOMPLETE);
+}
+
+void FragmentConsolidator::copy_array_pipelined(
+    Query* query_r,
+    Query* query_w,
+    std::vector<std::unique_ptr<FragmentConsolidationWorkspace>>& workspaces) {
+  auto timer_se = stats_->start_timer("consolidate_copy_array_pipelined");
+
+  const size_t num_buffers = workspaces.size();
+  if (num_buffers < 2) {
+    throw FragmentConsolidatorException(
+        "Pipelined copy requires at least 2 workspaces");
+  }
+
+  size_t read_idx = 0;
+  size_t write_idx = 0;
+  std::optional<ThreadPool::Task> write_task;
+
+  // First read into buffer 0
+  set_query_buffers(query_r, *workspaces[read_idx]);
+  throw_if_not_ok(query_r->submit());
+
+  if (workspaces[read_idx]->sizes().at(0) == 0) {
+    throw FragmentConsolidatorException(
+        "Consolidation read 0 cells, no progress can be made");
+  }
+
+  read_idx = (read_idx + 1) % num_buffers;
+
+  while (query_r->status() == QueryStatus::INCOMPLETE) {
+    // Wait for previous write to complete (if any)
+    if (write_task.has_value()) {
+      throw_if_not_ok(write_task->wait());
+    }
+
+    // Start async write of the previously read data
+    set_query_buffers(query_w, *workspaces[write_idx]);
+    write_task = resources_.io_tp().execute([query_w]() {
+      return query_w->submit();
+    });
+
+    // Read next batch into current read buffer (overlaps with write)
+    set_query_buffers(query_r, *workspaces[read_idx]);
+    throw_if_not_ok(query_r->submit());
+
+    if (workspaces[read_idx]->sizes().at(0) == 0) {
+      // Wait for write to complete before throwing
+      if (write_task.has_value()) {
+        write_task->wait();
+      }
+      throw FragmentConsolidatorException(
+          "Consolidation read 0 cells, no progress can be made");
+    }
+
+    // Advance indices
+    write_idx = (write_idx + 1) % num_buffers;
+    read_idx = (read_idx + 1) % num_buffers;
+  }
+
+  // Wait for last async write to complete
+  if (write_task.has_value()) {
+    throw_if_not_ok(write_task->wait());
+    write_idx = (write_idx + 1) % num_buffers;
+  }
+
+  // Write remaining buffer (the last read data)
+  // write_idx now points to the buffer that was just read
+  size_t last_read_idx = (read_idx + num_buffers - 1) % num_buffers;
+  if (write_idx != read_idx) {
+    // There's still data to write
+    set_query_buffers(query_w, *workspaces[write_idx]);
+    throw_if_not_ok(query_w->submit());
+  }
 }
 
 Status FragmentConsolidator::create_queries(
@@ -1047,6 +1141,8 @@ Status FragmentConsolidator::set_config(const Config& config) {
   config_.use_refactored_reader_ = reader.compare("refactored") == 0;
   config_.with_timestamps_ = true;
   config_.with_delete_meta_ = false;
+  config_.pipeline_buffers_ = merged_config.get<uint32_t>(
+      "sm.consolidation.pipeline_buffers", Config::must_find);
 
   // Sanity checks
   if (config_.min_frags_ > config_.max_frags_)

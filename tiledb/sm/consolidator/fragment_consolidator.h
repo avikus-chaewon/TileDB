@@ -43,6 +43,7 @@
 #include "tiledb/sm/storage_manager/context_resources.h"
 #include "tiledb/sm/storage_manager/storage_manager_declaration.h"
 
+#include <memory>
 #include <vector>
 
 using namespace tiledb::common;
@@ -108,6 +109,8 @@ struct FragmentConsolidationConfig : Consolidator::ConsolidationConfigBase {
   bool use_refactored_reader_;
   /** Purge deleted cells or not. */
   bool purge_deleted_cells_;
+  /** Number of pipeline buffers (1=no pipelining, 2+=pipelining enabled). */
+  uint32_t pipeline_buffers_;
 };
 
 /**
@@ -314,6 +317,19 @@ class FragmentConsolidator : public Consolidator {
    */
   void copy_array(
       Query* query_r, Query* query_w, FragmentConsolidationWorkspace& cw);
+
+  /**
+   * Copies the array using pipelining with multiple workspaces.
+   * Reads and writes are overlapped for improved performance.
+   *
+   * @param query_r The read query.
+   * @param query_w The write query.
+   * @param workspaces Vector of workspaces for double/multi buffering.
+   */
+  void copy_array_pipelined(
+      Query* query_r,
+      Query* query_w,
+      std::vector<std::unique_ptr<FragmentConsolidationWorkspace>>& workspaces);
 
   /**
    * Creates the queries needed for consolidation. It also retrieves

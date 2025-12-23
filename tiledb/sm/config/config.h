@@ -339,6 +339,9 @@ class Config {
   /** Number of steps in the consolidation algorithm. */
   static const std::string SM_CONSOLIDATION_STEPS;
 
+  /** Number of pipeline buffers for consolidation (1=no pipelining, 2+=pipelining). */
+  static const std::string SM_CONSOLIDATION_PIPELINE_BUFFERS;
+
   /** Minimum number of fragments to consolidate per step. */
   static const std::string SM_CONSOLIDATION_STEP_MIN_FRAGS;
 

@@ -152,6 +152,7 @@ const std::string Config::SM_CONSOLIDATION_MAX_FRAGMENT_SIZE =
     std::to_string(UINT64_MAX);
 const std::string Config::SM_CONSOLIDATION_PURGE_DELETED_CELLS = "false";
 const std::string Config::SM_CONSOLIDATION_STEPS = "4294967295";
+const std::string Config::SM_CONSOLIDATION_PIPELINE_BUFFERS = "2";
 const std::string Config::SM_CONSOLIDATION_STEP_MIN_FRAGS = "4294967295";
 const std::string Config::SM_CONSOLIDATION_STEP_MAX_FRAGS = "4294967295";
 const std::string Config::SM_CONSOLIDATION_STEP_SIZE_RATIO = "0.0";
@@ -389,6 +390,9 @@ const std::map<std::string, std::string> default_config_values = {
         "sm.consolidation.step_size_ratio",
         Config::SM_CONSOLIDATION_STEP_SIZE_RATIO),
     std::make_pair("sm.consolidation.steps", Config::SM_CONSOLIDATION_STEPS),
+    std::make_pair(
+        "sm.consolidation.pipeline_buffers",
+        Config::SM_CONSOLIDATION_PIPELINE_BUFFERS),
     std::make_pair("sm.consolidation.mode", Config::SM_CONSOLIDATION_MODE),
     std::make_pair(
         "sm.consolidation.timestamp_start",
@@ -812,6 +816,12 @@ Status Config::sanity_check(
     RETURN_NOT_OK(utils::parse::convert(value, &v32));
   } else if (param == "sm.consolidation.step_size_ratio") {
     RETURN_NOT_OK(utils::parse::convert(value, &vf));
+  } else if (param == "sm.consolidation.pipeline_buffers") {
+    RETURN_NOT_OK(utils::parse::convert(value, &v32));
+    if (v32 < 1) {
+      throw ConfigException(
+          "Invalid consolidation pipeline_buffers; must be >= 1");
+    }
   } else if (param == "sm.var_offsets.bitsize") {
     RETURN_NOT_OK(utils::parse::convert(value, &v32));
   } else if (param == "sm.var_offsets.extra_element") {
