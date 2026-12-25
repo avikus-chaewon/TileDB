@@ -1410,6 +1410,11 @@ Status S3::init_client() const {
                              Aws::Http::Scheme::HTTPS;
   client_config.connectTimeoutMs = (long)s3_params_.connect_timeout_ms_;
   client_config.requestTimeoutMs = (long)s3_params_.request_timeout_ms_;
+  // Every thread of the pool can have a request in flight. With fewer
+  // connections, threads would wait for one inside the SDK.
+  client_config.maxConnections = std::max(
+      client_config.maxConnections,
+      static_cast<unsigned>(vfs_thread_pool_->concurrency_level()));
   client_config.caFile = ssl_config_.ca_file();
   client_config.caPath = ssl_config_.ca_path();
   client_config.verifySSL = ssl_config_.verify();
