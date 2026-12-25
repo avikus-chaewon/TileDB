@@ -291,6 +291,17 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("ThreadPool: Test cancellation after a task threw", "[threadpool]") {
+  ThreadPool pool{2};
+  tiledb::sm::CancelableTasks cancelable_tasks;
+  auto task = cancelable_tasks.execute(
+      &pool, []() -> Status { throw std::runtime_error("failed"); });
+  REQUIRE(!task.wait().ok());
+
+  // The task is not outstanding anymore, so this returns immediately.
+  cancelable_tasks.cancel_all_tasks();
+}
+
 // Defer this test, pending final design of ThreadPool lifecycle
 // TEST_CASE("ThreadPool: Test construction of empty threadpool",
 // "[threadpool]") {
