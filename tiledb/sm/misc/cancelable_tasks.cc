@@ -31,6 +31,7 @@
  */
 
 #include "tiledb/sm/misc/cancelable_tasks.h"
+#include "tiledb/common/scoped_executor.h"
 #include "tiledb/common/thread_pool/thread_pool.h"
 
 using namespace tiledb::common;
@@ -88,15 +89,17 @@ Status CancelableTasks::fn_wrapper(
     return Status_Error("Task cancelled before execution.");
   } else {
     lck.unlock();
-    Status st = fn();
-    lck.lock();
-    --outstanding_tasks_;
-    // If 'should_cancel_' became true when the lock was released to execute
-    // 'fn', we need to signal the CV.
-    if (should_cancel_ && outstanding_tasks_ == 0) {
-      outstanding_tasks_cv_.notify_all();
-    }
-    return st;
+    // The task is not outstanding anymore when 'fn' returns or throws.
+    ScopedExecutor task_done([this]() {
+      std::unique_lock<std::mutex> lck(outstanding_tasks_mutex_);
+      --outstanding_tasks_;
+      // If 'should_cancel_' became true when the lock was released to execute
+      // 'fn', we need to signal the CV.
+      if (should_cancel_ && outstanding_tasks_ == 0) {
+        outstanding_tasks_cv_.notify_all();
+      }
+    });
+    return fn();
   }
 }
 
