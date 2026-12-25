@@ -56,10 +56,15 @@ class ZStd {
   class ZSTD_Decompress_Context {
    public:
     ZSTD_Decompress_Context()
-        : ctx_(ZSTD_createDCtx(), ZSTD_freeDCtx) {
+        : ctx_(nullptr, ZSTD_freeDCtx) {
     }
 
+    /** Creates the context on first use. A pool has one for every thread, and a
+     * small read needs only a few of them. */
     ZSTD_DCtx* ptr() {
+      if (ctx_ == nullptr) {
+        ctx_.reset(ZSTD_createDCtx());
+      }
       return ctx_.get();
     }
 
