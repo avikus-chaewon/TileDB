@@ -545,9 +545,7 @@ const std::set<std::string> Config::unserialized_params_ = {
 /*   CONSTRUCTORS & DESTRUCTORS   */
 /* ****************************** */
 
-Config::Config() {
-  param_values_ = default_config_values;
-}
+Config::Config() = default;
 
 Config::~Config() = default;
 
@@ -616,7 +614,7 @@ Status Config::save_to_file(const std::string& filename) {
     msg << "Failed to open config file '" << filename << "' for writing";
     throw ConfigException(msg.str());
   }
-  for (auto& pv : param_values_) {
+  for (const auto& pv : param_values()) {
     if (unserialized_params_.count(pv.first) != 0)
       continue;
     if (!pv.second.empty())
@@ -701,8 +699,10 @@ Status Config::get_vector(
   }
 }
 
-const std::map<std::string, std::string>& Config::param_values() const {
-  return param_values_;
+std::map<std::string, std::string> Config::param_values() const {
+  auto values = param_values_;
+  values.insert(default_config_values.begin(), default_config_values.end());
+  return values;
 }
 
 const std::set<std::string>& Config::set_params() const {
@@ -711,12 +711,7 @@ const std::set<std::string>& Config::set_params() const {
 
 Status Config::unset(const std::string& param) {
   // Set back to default
-  auto it = default_config_values.find(param);
-  if (it != default_config_values.end()) {
-    param_values_[param] = it->second;
-  } else {
-    param_values_.erase(param);
-  }
+  param_values_.erase(param);
   set_params_.erase(param);
 
   return Status::Ok();
@@ -733,17 +728,7 @@ void Config::inherit(const Config& config) {
 }
 
 bool Config::operator==(const Config& rhs) const {
-  if (param_values_.size() != rhs.param_values_.size())
-    return false;
-  for (const auto& pv : param_values_) {
-    const std::string& key = pv.first;
-    if (rhs.param_values_.count(key) == 0)
-      return false;
-    const std::string& value = pv.second;
-    if (rhs.param_values_.at(key) != value)
-      return false;
-  }
-  return true;
+  return param_values() == rhs.param_values();
 }
 
 /* ****************************** */
@@ -888,17 +873,13 @@ Status Config::sanity_check(
 }
 
 std::string Config::convert_to_env_param(const std::string& param) const {
-  std::stringstream ss;
-  for (auto& c : param) {
+  std::string env_param = param;
+  for (auto& c : env_param) {
     // We convert "." in parameter name to "_" for convention
-    if (std::strncmp(&c, ".", 1) == 0) {
-      ss << "_";
-    } else {
-      ss << static_cast<char>(::toupper(c));
-    }
+    c = c == '.' ? '_' : static_cast<char>(::toupper(c));
   }
 
-  return ss.str();
+  return env_param;
 }
 
 std::optional<std::string_view> Config::get_from_env(
@@ -926,11 +907,14 @@ std::optional<std::string_view> Config::get_from_config(
     const std::string& param) const {
   // First check config
   auto it = param_values_.find(param);
-  if (it == param_values_.end()) {
-    return std::nullopt;
-  } else {
+  if (it != param_values_.end()) {
     return it->second;
   }
+  it = default_config_values.find(param);
+  if (it != default_config_values.end()) {
+    return it->second;
+  }
+  return std::nullopt;
 }
 
 std::optional<std::string_view> Config::get_from_profile(
@@ -1076,7 +1060,7 @@ RestAuthMethod Config::get_effective_rest_auth_method() const {
 const std::map<std::string, std::string>
 Config::get_all_params_from_config_or_env() const {
   std::map<std::string, std::string> values;
-  for (const auto& [key, value] : param_values_) {
+  for (const auto& [key, value] : param_values()) {
     std::optional<std::string_view> val = get_from_config_or_fallback(key);
     values.emplace(key, std::string(val.value_or(std::string_view())));
   }
