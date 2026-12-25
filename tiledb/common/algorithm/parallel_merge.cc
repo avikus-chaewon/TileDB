@@ -43,7 +43,7 @@ ParallelMergeFuture::ParallelMergeFuture(
     : memory_(memory)
     , merge_bounds_(&memory.control)
     , merge_cursor_(0) {
-  spawn_tasks_.reserve(parallel_factor);
+  spawn_tasks_.resize(parallel_factor);
   merge_bounds_.reserve(parallel_factor);
   for (size_t p = 0; p < parallel_factor; p++) {
     merge_bounds_.push_back(MergeUnit(memory.control));
@@ -85,8 +85,13 @@ ParallelMergeFuture::~ParallelMergeFuture() {
   }
 
   // wait for merge tasks to complete which also frees all resources
-  // associated with the parallel merge
+  // associated with the parallel merge.
+  // Each task assigns the next one before it finishes, so they must be
+  // waited for in order. An invalid task means that the previous one failed.
   for (auto& task : spawn_tasks_) {
+    if (!task.valid()) {
+      break;
+    }
     const auto st = task.wait();
   }
 }
