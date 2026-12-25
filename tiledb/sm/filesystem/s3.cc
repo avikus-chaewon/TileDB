@@ -323,7 +323,7 @@ static std::once_flag aws_lib_initialized;
 S3::S3(
     stats::Stats* parent_stats, ThreadPool* thread_pool, const Config& config)
     : s3_params_(S3Parameters(config))
-    , stats_(parent_stats->create_child("S3"))
+    , stats_(parent_stats->create_scoped_child("S3"))
     , state_(State::UNINITIALIZED)
     , file_buffer_size_(
           s3_params_.multipart_part_size_ * s3_params_.max_parallel_ops_)
@@ -1430,7 +1430,7 @@ Status S3::init_client() const {
     retry_strategy = Aws::Client::InitRetryStrategy(s3_params_.retry_strategy_);
   }
   client_config.retryStrategy = make_shared<SlowDownTrackingRetryStrategy>(
-      HERE(), std::move(retry_strategy), stats_);
+      HERE(), std::move(retry_strategy), stats_.get());
 
   client_config.useVirtualAddressing = s3_params_.use_virtual_addressing_;
   client_config.payloadSigningPolicy =

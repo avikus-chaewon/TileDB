@@ -74,7 +74,14 @@
  * The Stats object created by ContextResources(named "Context")
  * is the only Stats constructed in a standalone fashion using the Stats
  * constructor, all the other objects under this root Stats are created via
- * the Stats::create_child API.
+ * the Stats::create_child and Stats::create_scoped_child APIs.
+ *
+ * - Stats::create_child is for objects that live as long as the object holding
+ *   the parent Stats. The child lives until its parent is destroyed.
+ * - Stats::create_scoped_child is for objects created over and over under a
+ *   parent that lives on: Query, Subarray, ArrayDirectory, VFS, S3 and
+ *   Consolidator. The object owns its Stats. When it goes away the collected
+ *   statistics are added to the parent and the Stats object is freed.
  *
  * The (current, please update if not accurate anymore) exhaustive list of
  * Stats we maintain under a Context is:
@@ -100,13 +107,9 @@
  *
  *
  * Observed issues:
- * - Stats objects currently are created via Stats::create_child API from a
- *   parent stats object. Child objects such as e.g. Subarray only hold a
- *   pointer to the Stats object, this means that the Stats objects outlive
- *   the objects they represent and are kept alive by the tree like structure
- *   defined by the Stats class.
- *   In theory, a Context running for a long time would OOM the machine with
- *   Stats objects.
+ * - Stats objects created via the Stats::create_child API outlive the objects
+ *   they represent and are kept alive by their parent. Do not use it for
+ *   objects created over and over under a parent that lives on.
  *
  * - Stats::populate_flattened_stats aggregate the collected statistic via
  *   summing. But we also collect ".min", ".max" statistics as well,

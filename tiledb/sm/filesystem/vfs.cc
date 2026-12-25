@@ -107,7 +107,7 @@ VFS::VFS(
     : VFSBase(parent_stats)
     , Azure_within_VFS(io_tp, config)
     , GCS_within_VFS(io_tp, config)
-    , S3_within_VFS(stats_, io_tp, config)
+    , S3_within_VFS(stats_.get(), io_tp, config)
     , local_(config)
 #ifdef HAVE_S3
     , tiledbfs_(make_tiledbfs(parent_stats, io_tp, config))

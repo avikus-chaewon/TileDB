@@ -587,7 +587,7 @@ class ArrayDirectory {
   URI uri_;
 
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 
   /** Fragment URIs. */
   std::vector<URI> unfiltered_fragment_uris_;

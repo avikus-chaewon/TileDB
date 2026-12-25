@@ -34,6 +34,7 @@
 #define TILEDB_STATS_H
 
 #include "duration_instrument.h"
+#include "tiledb/common/common.h"
 
 #include <inttypes.h>
 #include <chrono>
@@ -41,7 +42,9 @@
 #include <iostream>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -106,7 +109,7 @@ class StatsData {
 /**
  * Class that defines stats counters and methods to manipulate them.
  */
-class Stats {
+class Stats : public std::enable_shared_from_this<Stats> {
   /**
    * Friends with DurationInstrument so it can call `report_duration`.
    */
@@ -131,9 +134,6 @@ class Stats {
    * @param data Initial data to populate the Stats object with.
    */
   Stats(const std::string& prefix, const StatsData& data);
-
-  /** Destructor. */
-  ~Stats() = default;
 
   /* ****************************** */
   /*              API               */
@@ -165,14 +165,14 @@ class Stats {
   std::optional<uint64_t> get_counter(const std::string& stat) const;
 
   /** Searches through the child stats to find a counter with the given name,
-   * and returns its value */
+   * and returns its value. Released scoped children are not searched. */
   std::optional<uint64_t> find_counter(const std::string& stat) const;
 
   /** Returns the value of the timer for `stat`, if any */
   std::optional<double> get_timer(const std::string& stat) const;
 
   /** Searches through the child stats to find a timer with the given name,
-   * and returns its value */
+   * and returns its value. Released scoped children are not searched. */
   std::optional<double> find_timer(const std::string& stat) const;
 
   /** Returns true if statistics are currently enabled. */
@@ -207,6 +207,20 @@ class Stats {
    * @param data Initial data to populate the Stats object with.
    */
   Stats* create_child(const std::string& prefix, const StatsData& data);
+
+  /**
+   * Creates a child instance that is removed when the last reference to it is
+   * released. Use it for objects that come and go while this instance lives on,
+   * e.g. queries.
+   *
+   * The stats of a removed child are added to this instance, so they are still
+   * part of `dump()`. The child keeps this instance alive. If no instance up
+   * the tree is owned by a `shared_ptr` that is not possible, and the child is
+   * kept until this instance is destroyed, as with `create_child`.
+   *
+   * @param prefix The stat name prefix.
+   */
+  shared_ptr<Stats> create_scoped_child(const std::string& prefix);
 
   /** Return pointer to timers map, used for serialization only. */
   const std::unordered_map<std::string, double>* timers() const;
@@ -243,18 +257,33 @@ class Stats {
   /** Prefix used for the various timers and counters. */
   const std::string prefix_;
 
-  /**
-   * A pointer to the parent instance that manages this
-   * lifetime of this instance.
-   */
+  /** A pointer to the parent instance that contains this instance. */
   Stats* parent_;
 
-  /** All child instances created with the `create_child` API. */
+  /** All child instances. */
   std::list<Stats> children_;
+
+  /**
+   * The timers and counters left by released scoped children. They are kept
+   * apart from `timers_` and `counters_`, which are serialized as the stats of
+   * this instance only.
+   */
+  std::unordered_map<std::string, double> released_timers_;
+  std::unordered_map<std::string, uint64_t> released_counters_;
 
   /* ****************************** */
   /*       PRIVATE FUNCTIONS        */
   /* ****************************** */
+
+  /**
+   * Returns the closest instance that is owned by a `shared_ptr`, starting from
+   * this instance and going up the tree. This instance lives at least as long
+   * as the returned one. Returns `nullptr` if there is none.
+   */
+  shared_ptr<Stats> owner();
+
+  /** Adds the stats of a child to this instance and destroys the child. */
+  void release_child(Stats* child);
 
   /** Reports a duration. Called from a `DurationInstrument` object. */
   void report_duration(

@@ -921,7 +921,7 @@ class Query {
   ContextResources& resources_;
 
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 
   /** The class logger. */
   shared_ptr<Logger> logger_;
