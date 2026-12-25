@@ -297,7 +297,7 @@ class Consolidator {
   shared_ptr<MemoryTracker> consolidator_memory_tracker_;
 
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 
   /** The class logger. */
   shared_ptr<Logger> logger_;

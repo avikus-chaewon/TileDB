@@ -224,7 +224,8 @@ TEST_CASE("Concurrent queries and stats dumps", "[stats][query]") {
 }
 
 #ifdef __GLIBC__
-TEST_CASE("Memory does not grow with the number of queries", "[stats][query]") {
+TEST_CASE(
+    "Memory does not grow with the number of operations", "[stats][query]") {
   tiledb::sm::TemporaryLocalDirectory temp_dir{"unit_cppapi_stats"};
   const auto array_name = temp_dir.path() + "array";
   Context ctx;
@@ -238,6 +239,12 @@ TEST_CASE("Memory does not grow with the number of queries", "[stats][query]") {
   }
   SECTION("- opening the array") {
     run = [&]() { Array(ctx, array_name, TILEDB_READ); };
+  }
+  SECTION("- creating VFS objects") {
+    run = [&]() { CHECK(VFS(ctx).is_dir(array_name)); };
+  }
+  SECTION("- consolidating the array") {
+    run = [&]() { Array::consolidate(ctx, array_name); };
   }
 
   // Let caches and thread pools settle first.

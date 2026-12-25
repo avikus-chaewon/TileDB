@@ -633,7 +633,11 @@ Status FragmentConsolidator::consolidate_internal(
   // Prepare buffers
   auto average_var_cell_sizes = array_for_reads->get_average_var_cell_sizes();
   cw.resize_buffers(
-      stats_, config_, array_schema, average_var_cell_sizes, buffers_budget);
+      stats_.get(),
+      config_,
+      array_schema,
+      average_var_cell_sizes,
+      buffers_budget);
 
   // Create queries
   tdb_unique_ptr<Query> query_r = nullptr;

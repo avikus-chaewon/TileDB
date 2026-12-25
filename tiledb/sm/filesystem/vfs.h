@@ -219,13 +219,13 @@ struct VFSBase {
   VFSBase() = delete;
 
   VFSBase(stats::Stats* const parent_stats)
-      : stats_(parent_stats->create_child("VFS")) {};
+      : stats_(parent_stats->create_scoped_child("VFS")) {};
 
   ~VFSBase() = default;
 
  protected:
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 };
 
 /** The Azure filesystem. */
@@ -839,7 +839,7 @@ class VFS : FilesystemBase,
   Status flush_multipart_file_buffer(const URI& uri);
 
   inline stats::Stats* stats() const {
-    return stats_;
+    return stats_.get();
   }
 
  private:

@@ -114,7 +114,7 @@ Consolidator::Consolidator(
     : resources_(resources)
     , storage_manager_(storage_manager)
     , consolidator_memory_tracker_(resources_.create_memory_tracker())
-    , stats_(resources_.stats().create_child("Consolidator"))
+    , stats_(resources_.stats().create_scoped_child("Consolidator"))
     , logger_(resources_.logger()->clone("Consolidator", ++logger_id_)) {
   consolidator_memory_tracker_->set_type(MemoryTrackerType::CONSOLIDATOR);
 }

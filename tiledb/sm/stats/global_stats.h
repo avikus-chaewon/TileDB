@@ -79,9 +79,9 @@
  * - Stats::create_child is for objects that live as long as the object holding
  *   the parent Stats. The child lives until its parent is destroyed.
  * - Stats::create_scoped_child is for objects created over and over under a
- *   parent that lives on: Query, Subarray and ArrayDirectory. The object owns
- *   its Stats. When it goes away the collected statistics are added to the
- *   parent and the Stats object is freed.
+ *   parent that lives on: Query, Subarray, ArrayDirectory, VFS, S3 and
+ *   Consolidator. The object owns its Stats. When it goes away the collected
+ *   statistics are added to the parent and the Stats object is freed.
  *
  * The (current, please update if not accurate anymore) exhaustive list of
  * Stats we maintain under a Context is:
@@ -108,8 +108,8 @@
  *
  * Observed issues:
  * - Stats objects created via the Stats::create_child API outlive the objects
- *   they represent and are kept alive by their parent. A Context running a very
- *   large number of consolidations still accumulates Consolidator Stats.
+ *   they represent and are kept alive by their parent. Do not use it for
+ *   objects created over and over under a parent that lives on.
  *
  * - Stats::populate_flattened_stats aggregate the collected statistic via
  *   summing. But we also collect ".min", ".max" statistics as well,

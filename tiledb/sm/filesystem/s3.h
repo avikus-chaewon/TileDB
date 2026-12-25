@@ -1238,7 +1238,7 @@ class S3 : public FilesystemBase {
   tiledb::sm::curl::LibCurlInitializer curl_inited_;
 
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 
   /** The current state. */
   State state_;
