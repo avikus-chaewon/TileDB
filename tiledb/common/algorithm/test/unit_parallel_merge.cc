@@ -1499,3 +1499,34 @@ TEST_CASE("parallel merge destructor race", "[algorithm][parallel_merge]") {
   // NB: if the thread pool destructs first then it will wait for tasks to
   // finish, so the thread pool must destruct last
 }
+
+TEST_CASE(
+    "parallel merge destructor race with many merge units",
+    "[algorithm][parallel_merge]") {
+  ThreadPool pool(4);
+
+  std::vector<uint64_t> output(20);
+
+  // one merge unit per item, so that the tasks which identify the merge units
+  // overlap with each other and with the destructor of the future
+  ParallelMergeOptions options = {.parallel_factor = 20, .min_merge_items = 1};
+
+  auto cmp = std::less<uint64_t>{};
+
+  for (int i = 0; i < 2000; i++) {
+    std::optional<tiledb::common::WhiteboxMemoryTracker> memory_tracker;
+    memory_tracker.emplace();
+    {
+      ParallelMergeMemoryResources resources(memory_tracker.value());
+      auto future = parallel_merge(
+          pool, resources, options, EXAMPLE_STREAMS, cmp, output);
+      if (i % 2 == 0) {
+        future->block();
+      }
+    }
+    // no task may use the memory tracker after the future is destructed
+    memory_tracker.reset();
+
+    REQUIRE(std::is_sorted(output.begin(), output.end()));
+  }
+}

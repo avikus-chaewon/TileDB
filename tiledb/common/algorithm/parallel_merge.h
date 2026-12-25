@@ -208,6 +208,9 @@ struct ParallelMergeFuture {
     tiledb::common::ThreadPool::Task task_;
   };
 
+  // The task which identifies merge unit `p` is `spawn_tasks_[p]`.
+  // Task `p` assigns slot `p + 1`, so that slot may be read only
+  // after task `p` has finished.
   tdb::pmr::vector<tiledb::common::ThreadPool::Task> spawn_tasks_;
 
   tdb::pmr::vector<MergeUnit> merge_bounds_;
@@ -591,7 +594,7 @@ class ParallelMerge {
     }
 
     if (p < parallel_factor - 1) {
-      future->spawn_tasks_.push_back(pool->execute(
+      future->spawn_tasks_[p + 1] = pool->execute(
           spawn_next_merge_unit,
           pool,
           streams,
@@ -601,7 +604,7 @@ class ParallelMerge {
           target_unit_size,
           p + 1,
           output,
-          future));
+          future);
     } else {
       // There is a small timing window after draining the queue
       // before returning where the MergeUnit memory is in use.
@@ -630,7 +633,7 @@ class ParallelMerge {
     const uint64_t target_unit_size =
         (total_items + (parallel_factor - 1)) / parallel_factor;
 
-    future.spawn_tasks_.push_back(pool.execute(
+    future.spawn_tasks_[0] = pool.execute(
         spawn_next_merge_unit,
         &pool,
         streams,
@@ -640,7 +643,7 @@ class ParallelMerge {
         target_unit_size,
         static_cast<uint64_t>(0),
         output,
-        &future));
+        &future);
   }
 
   // friend declarations for testing
