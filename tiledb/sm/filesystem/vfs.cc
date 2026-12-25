@@ -35,6 +35,7 @@
 #include "tiledb/common/assert.h"
 #include "tiledb/common/log_duration_instrument.h"
 #include "tiledb/common/logger_public.h"
+#include "tiledb/common/thread_pool/producer_consumer_queue.h"
 #include "tiledb/sm/buffer/buffer.h"
 #include "tiledb/sm/enums/filesystem.h"
 #include "tiledb/sm/enums/vfs_mode.h"
