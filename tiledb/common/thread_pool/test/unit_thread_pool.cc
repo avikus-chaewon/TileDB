@@ -36,6 +36,7 @@
 #include <test/support/tdb_catch.h>
 #include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <iostream>
 #include <random>
 #include <vector>
@@ -657,4 +658,75 @@ TEST_CASE("ThreadPool: Test Exceptions", "[threadpool]") {
         unbaked_potato_status.to_string());
     REQUIRE(result == 207);
   }
+}
+
+TEST_CASE("ThreadPool: Test waiting does not use CPU", "[threadpool]") {
+  ThreadPool pool(2);
+  auto task = pool.execute([]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    return Status::Ok();
+  });
+
+  const auto start = std::clock();
+  REQUIRE(task.wait().ok());
+  const auto cpu_seconds = double(std::clock() - start) / CLOCKS_PER_SEC;
+  CHECK(cpu_seconds < 0.25);
+}
+
+TEST_CASE("ThreadPool: Test tasks spawned while waiting", "[threadpool]") {
+  // The only worker sleeps in `wait` when the inner task is queued, so the
+  // thread waiting for the outer task has to run it, and the other way around.
+  ThreadPool pool(1);
+  ThreadPool other_pool(1);
+  for (int i = 0; i < 2000; ++i) {
+    ThreadPool::SharedTask inner;
+    std::atomic<bool> inner_spawned{false};
+    auto outer = pool.execute([&]() {
+      auto spawner = other_pool.execute([&]() {
+        inner = pool.execute([]() { return Status::Ok(); });
+        inner_spawned = true;
+        return inner.wait();
+      });
+      return spawner.wait();
+    });
+    REQUIRE(outer.wait().ok());
+    REQUIRE(inner_spawned);
+  }
+}
+
+TEST_CASE("ThreadPool: Test nested waits on two busy pools", "[threadpool]") {
+  const size_t pool_size = GENERATE(1, 2, 4);
+  ThreadPool pools[2]{ThreadPool(pool_size), ThreadPool(pool_size)};
+  std::atomic<size_t> num_run{0};
+
+  // Every task spawns tasks on the other pool and waits for them.
+  std::function<Status(int, int)> run = [&](int pool, int depth) {
+    ++num_run;
+    if (depth == 0) {
+      return Status::Ok();
+    }
+    std::vector<ThreadPool::Task> tasks;
+    for (int i = 0; i < 3; ++i) {
+      tasks.emplace_back(
+          pools[pool].execute([&]() { return run(1 - pool, depth - 1); }));
+    }
+    return pools[pool].wait_all(tasks);
+  };
+
+  constexpr size_t num_threads = 8;
+  constexpr size_t num_rounds = 50;
+  std::atomic<size_t> num_failed{0};
+  std::vector<std::thread> threads;
+  for (size_t t = 0; t < num_threads; ++t) {
+    threads.emplace_back([&, t]() {
+      for (size_t i = 0; i < num_rounds; ++i) {
+        num_failed += run(t % 2, 4).ok() ? 0 : 1;
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  CHECK(num_failed == 0);
+  CHECK(num_run == num_threads * num_rounds * (1 + 3 + 9 + 27 + 81));
 }

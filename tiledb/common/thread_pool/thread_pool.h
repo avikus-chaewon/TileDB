@@ -33,10 +33,13 @@
 #ifndef TILEDB_THREAD_POOL_H
 #define TILEDB_THREAD_POOL_H
 
-#include "producer_consumer_queue.h"
-
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <future>
+#include <mutex>
+#include <vector>
 
 #include "tiledb/common/common.h"
 #include "tiledb/common/logger_public.h"
@@ -53,8 +56,9 @@ class ThreadPool {
   class ThreadPoolTask {
    public:
     ThreadPoolTask() = default;
-    ThreadPoolTask(ThreadPool* tp)
-        : tp_(tp) {};
+    ThreadPoolTask(ThreadPool* tp, const void* id)
+        : tp_(tp)
+        , id_(id) {};
 
     virtual ~ThreadPoolTask() {};
 
@@ -80,6 +84,9 @@ class ThreadPool {
     virtual Status get() = 0;
 
     ThreadPool* tp_{nullptr};
+
+    /** Identifies the task to the thread that runs it. */
+    const void* id_{nullptr};
   };
 
   /**
@@ -99,8 +106,8 @@ class ThreadPool {
     /**
      * Constructor from `std::future`.
      */
-    Task(std::future<Status>&& f, ThreadPool* tp)
-        : ThreadPoolTask(tp)
+    Task(std::future<Status>&& f, ThreadPool* tp, const void* id)
+        : ThreadPoolTask(tp, id)
         , f_(std::move(f)) {};
 
     /**
@@ -163,17 +170,10 @@ class ThreadPool {
     SharedTask() = default;
 
     /**
-     * Constructor from `std::future` or `std::shared_future`.
-     */
-    SharedTask(auto&& f, ThreadPool* tp)
-        : ThreadPoolTask(tp)
-        , f_(std::forward<decltype(f)>(f)) {};
-
-    /**
      * Move constructor from a `Task`.
      */
     SharedTask(Task&& t) noexcept
-        : ThreadPoolTask(t.tp_)
+        : ThreadPoolTask(t.tp_, t.id_)
         , f_(std::move(t.f_)) {};
 
     /**
@@ -280,9 +280,9 @@ class ThreadPool {
           return std::apply(std::move(f), std::move(args));
         });
 
-    Task future(task->get_future(), this);
+    Task future(task->get_future(), this, task.get());
 
-    task_queue_.push(task);
+    push(std::move(task));
 
     return future;
   }
@@ -340,16 +340,63 @@ class ThreadPool {
   /* ********************************* */
 
  private:
+  using QueuedTask = shared_ptr<std::packaged_task<Status()>>;
+
+  /** A thread sleeping until a task completes. */
+  struct Waiter {
+    /** The task waited for. */
+    const void* id_;
+
+    /** Wakes up the thread. */
+    std::condition_variable cv_{};
+
+    /** True if the thread was woken up to run a queued task. */
+    bool woken_to_help_{false};
+  };
+
+  /** Adds a task to the queue and wakes up a thread to run it. */
+  void push(QueuedTask&& task);
+
+  /**
+   * Runs the task at the front of the queue, which must not be empty, and wakes
+   * up the threads waiting for it.
+   *
+   * @param lock The lock of `mtx_`. It is not held anymore on return.
+   */
+  void run_next(std::unique_lock<std::mutex>& lock);
+
+  /**
+   * Wakes up a waiting thread if there are more queued tasks than idle workers.
+   * Without it, tasks spawned by tasks could be left with no thread to run
+   * them. The caller must hold `mtx_`.
+   */
+  void wake_helper();
+
+  /**
+   * Blocks until the task is completed. Runs queued tasks in the meantime, and
+   * sleeps if there are none.
+   */
+  void wait_ready(const ThreadPoolTask& task);
+
   /**
    * Attempt to do useful work to avoid deadlock, or yield the current thread.
    */
   void yield() {
-    // Try to do useful work to avoid deadlock
-    if (auto val = task_queue_.try_pop()) {
-      (*(*val))();
+    std::unique_lock lock(mtx_);
+    if (can_help()) {
+      run_next(lock);
     } else {
+      lock.unlock();
       std::this_thread::yield();
     }
+  }
+
+  /**
+   * Returns true if there is a queued task for a waiting thread to run. The
+   * caller must hold `mtx_`.
+   */
+  bool can_help() const {
+    return !closed_ && !queue_.empty();
   }
 
   /**
@@ -395,11 +442,23 @@ class ThreadPool {
   /** Terminate threads in the thread pool */
   void shutdown();
 
-  /** Producer-consumer queue where functions to be executed are kept */
-  ProducerConsumerQueue<
-      shared_ptr<std::packaged_task<Status()>>,
-      std::deque<shared_ptr<std::packaged_task<Status()>>>>
-      task_queue_;
+  /** Protects the members below, up to `closed_`. */
+  std::mutex mtx_;
+
+  /** The tasks to be executed. */
+  std::deque<QueuedTask> queue_;
+
+  /** Wakes up the idle workers. */
+  std::condition_variable worker_cv_;
+
+  /** The number of workers sleeping until a task is queued. */
+  size_t idle_workers_{0};
+
+  /** The threads sleeping in `wait_ready`. */
+  std::vector<Waiter*> waiters_;
+
+  /** True if no more tasks are accepted. */
+  bool closed_{false};
 
   /** The worker threads */
   std::vector<std::thread> threads_;

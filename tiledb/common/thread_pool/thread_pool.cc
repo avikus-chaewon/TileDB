@@ -54,7 +54,7 @@ ThreadPool::ThreadPool(size_t n)
   // If concurrency_level_ is set to zero, construct the thread pool in shutdown
   // state.  Explicitly shut down the task queue as well.
   if (concurrency_level_ == 0) {
-    task_queue_.drain();
+    closed_ = true;
     return;
   }
 
@@ -105,11 +105,54 @@ ThreadPool::ThreadPool(size_t n)
 
 void ThreadPool::worker() {
   while (true) {
-    auto val = task_queue_.pop();
-    if (val) {
-      (*(*val))();
-    } else {
+    std::unique_lock lock(mtx_);
+    ++idle_workers_;
+    worker_cv_.wait(lock, [this]() { return closed_ || !queue_.empty(); });
+    --idle_workers_;
+    if (queue_.empty()) {
       break;
+    }
+    run_next(lock);
+  }
+}
+
+void ThreadPool::push(QueuedTask&& task) {
+  {
+    std::lock_guard lock(mtx_);
+    if (closed_) {
+      return;
+    }
+    queue_.push_front(std::move(task));
+    wake_helper();
+  }
+  worker_cv_.notify_one();
+}
+
+void ThreadPool::run_next(std::unique_lock<std::mutex>& lock) {
+  const QueuedTask task = std::move(queue_.front());
+  queue_.pop_front();
+  lock.unlock();
+
+  (*task)();
+
+  lock.lock();
+  for (auto waiter : waiters_) {
+    if (waiter->id_ == task.get()) {
+      waiter->cv_.notify_one();
+    }
+  }
+  lock.unlock();
+}
+
+void ThreadPool::wake_helper() {
+  if (queue_.size() <= idle_workers_) {
+    return;
+  }
+  for (auto waiter : waiters_) {
+    if (!waiter->woken_to_help_) {
+      waiter->woken_to_help_ = true;
+      waiter->cv_.notify_one();
+      return;
     }
   }
 }
@@ -118,7 +161,11 @@ void ThreadPool::worker() {
 // shutdown won't be called from multiple threads.
 void ThreadPool::shutdown() {
   concurrency_level_.store(0);
-  task_queue_.drain();
+  {
+    std::lock_guard lock(mtx_);
+    closed_ = true;
+  }
+  worker_cv_.notify_all();
   for (auto&& t : threads_) {
     t.join();
   }
@@ -162,58 +209,10 @@ Status ThreadPool::wait_all(std::vector<SharedTask>& tasks) {
 // don't throw in the case of errors/exceptions.
 std::vector<Status> ThreadPool::wait_all_status(
     std::vector<ThreadPoolTask*>& tasks) {
-  std::vector<Status> statuses(tasks.size());
-
-  std::queue<size_t> pending_tasks;
-
-  // Create queue of ids of all the pending tasks for processing
-  for (size_t i = 0; i < statuses.size(); ++i) {
-    pending_tasks.push(i);
-  }
-
-  // Process tasks in the pending queue
-  while (!pending_tasks.empty()) {
-    auto task_id = pending_tasks.front();
-    pending_tasks.pop();
-    auto& task = tasks[task_id];
-
-    if (task && !task->valid()) {
-      statuses[task_id] = Status_ThreadPoolError("Invalid task future");
-      LOG_STATUS_NO_RETURN_VALUE(statuses[task_id]);
-    } else if (
-        task->wait_for(std::chrono::milliseconds(0)) ==
-        std::future_status::ready) {
-      // Task is completed, get result, handling possible exceptions
-
-      Status st = [&task] {
-        try {
-          return task->get();
-        } catch (const std::exception& e) {
-          return Status_TaskError(
-              "Caught std::exception: " + std::string(e.what()));
-        } catch (const std::string& msg) {
-          return Status_TaskError("Caught msg: " + msg);
-        } catch (const Status& stat) {
-          return stat;
-        } catch (...) {
-          return Status_TaskError("Unknown exception");
-        }
-      }();
-
-      if (!st.ok()) {
-        LOG_STATUS_NO_RETURN_VALUE(st);
-      }
-      statuses[task_id] = st;
-
-    } else {
-      // If the task is not completed, try again later
-      pending_tasks.push(task_id);
-
-      // In the meantime, attempt to make progress, or yield.
-      yield();
-      // (An alternative would be to wait some amount of time)
-      // task.wait_for(std::chrono::milliseconds(10));
-    }
+  std::vector<Status> statuses;
+  statuses.reserve(tasks.size());
+  for (auto task : tasks) {
+    statuses.push_back(wait(*task));
   }
 
   return statuses;
@@ -239,38 +238,58 @@ std::vector<Status> ThreadPool::wait_all_status(
 }
 
 Status ThreadPool::wait(ThreadPoolTask& task) {
-  while (true) {
-    if (!task.valid()) {
-      return Status_ThreadPoolError("Invalid task future");
-    } else if (
-        task.wait_for(std::chrono::milliseconds(0)) ==
-        std::future_status::ready) {
-      // Task is completed, get result, handling possible exceptions
+  if (!task.valid()) {
+    return LOG_STATUS(Status_ThreadPoolError("Invalid task future"));
+  }
 
-      Status st = [&task] {
-        try {
-          return task.get();
-        } catch (const std::exception& e) {
-          return Status_TaskError(
-              "Caught std::exception: " + std::string(e.what()));
-        } catch (const std::string& msg) {
-          return Status_TaskError("Caught msg: " + msg);
-        } catch (const Status& stat) {
-          return stat;
-        } catch (...) {
-          return Status_TaskError("Unknown exception");
-        }
-      }();
+  // The pool that runs the task is the one that can wake up this thread.
+  task.tp_->wait_ready(task);
 
-      if (!st.ok()) {
-        LOG_STATUS_NO_RETURN_VALUE(st);
-      }
-
-      return st;
-    } else {
-      // Attempt to make progress, or yield.
-      yield();
+  Status st = [&task] {
+    try {
+      return task.get();
+    } catch (const std::exception& e) {
+      return Status_TaskError(
+          "Caught std::exception: " + std::string(e.what()));
+    } catch (const std::string& msg) {
+      return Status_TaskError("Caught msg: " + msg);
+    } catch (const Status& stat) {
+      return stat;
+    } catch (...) {
+      return Status_TaskError("Unknown exception");
     }
+  }();
+
+  if (!st.ok()) {
+    LOG_STATUS_NO_RETURN_VALUE(st);
+  }
+  return st;
+}
+
+void ThreadPool::wait_ready(const ThreadPoolTask& task) {
+  auto ready = [&task]() {
+    return task.wait_for(std::chrono::milliseconds(0)) ==
+           std::future_status::ready;
+  };
+
+  while (!ready()) {
+    std::unique_lock lock(mtx_);
+    if (!can_help()) {
+      Waiter self{task.id_};
+      waiters_.push_back(&self);
+      while (!ready() && !can_help()) {
+        self.woken_to_help_ = false;
+        self.cv_.wait(lock);
+      }
+      std::erase(waiters_, &self);
+    }
+
+    if (ready()) {
+      // Another thread has to run the task this one was woken up for, if any.
+      wake_helper();
+      return;
+    }
+    run_next(lock);
   }
 }
 
