@@ -827,7 +827,10 @@ class Config {
   /*         PRIVATE ATTRIBUTES        */
   /* ********************************* */
 
-  /** Stores a map of (param -> value) for the set parameters. */
+  /**
+   * Stores a map of (param -> value) for the parameters that were set or loaded
+   * from a file. The other parameters have their default value.
+   */
   std::map<std::string, std::string> param_values_;
 
   /** Stores the parameters set by the user. */
@@ -930,7 +933,7 @@ class Config {
       const std::string& key) const;
 
   /** Returns the param -> value map. */
-  const std::map<std::string, std::string>& param_values() const;
+  std::map<std::string, std::string> param_values() const;
 };
 
 /**

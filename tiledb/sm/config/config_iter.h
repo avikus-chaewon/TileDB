@@ -33,7 +33,6 @@
 #ifndef TILEDB_CONFIG_ITER_H
 #define TILEDB_CONFIG_ITER_H
 
-#include <functional>
 #include <map>
 #include <string>
 
@@ -84,8 +83,7 @@ class ConfigIter {
   /* ********************************* */
 
   /** The config parameter-value pairs. */
-  std::reference_wrapper<const std::map<std::string, std::string>>
-      param_values_;
+  std::map<std::string, std::string> param_values_;
 
   /** An iterator pointing to the current parameter-value pair. */
   std::map<std::string, std::string>::const_iterator it_;

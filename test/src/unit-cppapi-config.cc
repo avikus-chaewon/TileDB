@@ -47,7 +47,7 @@ class tiledb::sm::WhiteboxConfig {
   WhiteboxConfig(tiledb::sm::Config config)
       : config_(config) {};
 
-  const std::map<std::string, std::string>& get_all_params() const {
+  std::map<std::string, std::string> get_all_params() const {
     return config_.param_values();
   }
 

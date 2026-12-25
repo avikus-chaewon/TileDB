@@ -151,6 +151,32 @@ TEST_CASE("Config::set_params - set and unset", "[config]") {
   CHECK(set_params.find(key) == set_params.end());
 }
 
+TEST_CASE("Config: Test default values", "[config]") {
+  const std::string key{"sm.memory_budget"};
+  bool found;
+  Config c{};
+  const auto default_value = c.get(key, &found);
+  REQUIRE(found);
+
+  // Setting a parameter to its default value does not change the values.
+  CHECK(c.set(key, default_value).ok());
+  CHECK(c == Config{});
+  CHECK(c.get_with_source(key).first == tiledb::sm::ConfigSource::USER_SET);
+
+  // Copies do not affect each other.
+  Config copy = c;
+  CHECK(copy.set(key, "123").ok());
+  CHECK_FALSE(copy == c);
+  CHECK(copy.get(key, &found) == "123");
+  CHECK(c.get(key, &found) == default_value);
+
+  // Unset goes back to the default value.
+  CHECK(copy.unset(key).ok());
+  CHECK(copy == Config{});
+  CHECK(copy.get(key, &found) == default_value);
+  CHECK(copy.get_with_source(key).first == tiledb::sm::ConfigSource::DEFAULT);
+}
+
 TEST_CASE("Config::set_profile - found", "[config]") {
   Config c{};
   CHECK(c.set("rest.server_address", "http://test_server:8080").ok());

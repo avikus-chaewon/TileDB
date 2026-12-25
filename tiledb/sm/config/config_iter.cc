@@ -44,7 +44,7 @@ ConfigIter::ConfigIter(const Config& config, const std::string& prefix)
     : param_values_(config.param_values())
     , prefix_(prefix)
     , config_(config) {
-  it_ = param_values_.get().begin();
+  it_ = param_values_.begin();
   next_while_not_prefix();
 }
 
@@ -55,11 +55,11 @@ ConfigIter::~ConfigIter() = default;
 /* ****************************** */
 
 bool ConfigIter::end() const {
-  return it_ == param_values_.get().end();
+  return it_ == param_values_.end();
 }
 
 void ConfigIter::next() {
-  if (it_ != param_values_.get().end())
+  if (it_ != param_values_.end())
     it_++;
   next_while_not_prefix();
 }
@@ -71,7 +71,7 @@ const std::string& ConfigIter::param() const {
 void ConfigIter::reset(const Config& config, const std::string& prefix) {
   prefix_ = prefix;
   param_values_ = config.param_values();
-  it_ = param_values_.get().begin();
+  it_ = param_values_.begin();
   next_while_not_prefix();
 }
 
@@ -89,7 +89,7 @@ void ConfigIter::next_while_not_prefix() {
       ++it_;
   }
 
-  if (it_ != param_values_.get().end()) {
+  if (it_ != param_values_.end()) {
     param_ = it_->first.substr(prefix_.size());
     bool found;
     value_ = config_.get(param_, &found);
