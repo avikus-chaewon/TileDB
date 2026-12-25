@@ -127,9 +127,9 @@ Subarray::Subarray(
     shared_ptr<Logger> logger,
     const bool coalesce_ranges)
     : stats_(
-          parent_stats ?
-              parent_stats->create_child("Subarray") :
-              opened_array->resources().stats().create_child("subSubarray"))
+          parent_stats ? parent_stats->create_scoped_child("Subarray") :
+                         opened_array->resources().stats().create_scoped_child(
+                             "subSubarray"))
     , logger_(logger->clone("Subarray", ++logger_id_))
     , array_(opened_array)
     , layout_(layout)
@@ -2253,7 +2253,8 @@ void Subarray::precompute_tile_overlap(
   // each successive loop. The intent is to minimize the number of loops
   // at the risk of exceeding our target maximum memory usage for the
   // tile overlap data.
-  RelevantFragmentGenerator relevant_fragment_generator(array_, *this, stats_);
+  RelevantFragmentGenerator relevant_fragment_generator(
+      array_, *this, stats_.get());
   ComputeRelevantTileOverlapCtx tile_overlap_ctx;
   SubarrayTileOverlap tile_overlap(
       fragment_num, tile_overlap_start, tmp_tile_overlap_end);
@@ -2307,7 +2308,8 @@ void Subarray::precompute_all_ranges_tile_overlap(
 
   // Compute relevant fragments and load rtrees.
   ComputeRelevantTileOverlapCtx tile_overlap_ctx;
-  RelevantFragmentGenerator relevant_fragment_generator(array_, *this, stats_);
+  RelevantFragmentGenerator relevant_fragment_generator(
+      array_, *this, stats_.get());
   relevant_fragment_generator.update_range_coords(nullptr);
   relevant_fragments_ =
       relevant_fragment_generator.compute_relevant_fragments(compute_tp);

@@ -75,6 +75,8 @@ void Stats::reset() {
 
   timers_.clear();
   counters_.clear();
+  released_timers_.clear();
+  released_counters_.clear();
 
   for (auto& child : children_) {
     child.reset();
@@ -206,6 +208,7 @@ std::optional<uint64_t> Stats::find_counter(const std::string& stat) const {
   if (mine.has_value()) {
     return mine;
   }
+  std::unique_lock<std::mutex> lck(mtx_);
   for (const auto& child : children_) {
     const auto theirs = child.find_counter(stat);
     if (theirs.has_value()) {
@@ -231,6 +234,7 @@ std::optional<double> Stats::find_timer(const std::string& stat) const {
   if (mine.has_value()) {
     return mine;
   }
+  std::unique_lock<std::mutex> lck(mtx_);
   for (const auto& child : children_) {
     const auto theirs = child.find_timer(stat);
     if (theirs.has_value()) {
@@ -302,6 +306,37 @@ Stats* Stats::create_child(const std::string& prefix, const StatsData& data) {
   return child;
 }
 
+shared_ptr<Stats> Stats::create_scoped_child(const std::string& prefix) {
+  Stats* const child = create_child(prefix);
+  auto parent_owner = owner();
+  if (parent_owner == nullptr) {
+    // A pointer without ownership, which `owner()` does not find either.
+    return shared_ptr<Stats>(shared_ptr<Stats>(), child);
+  }
+  return shared_ptr<Stats>(child, [parent_owner](Stats* stats) {
+    stats->parent_->release_child(stats);
+  });
+}
+
+void Stats::release_child(Stats* child) {
+  std::unique_lock<std::mutex> lck(mtx_);
+  try {
+    child->populate_flattened_stats(&released_timers_, &released_counters_);
+  } catch (...) {
+    // Out of memory. Losing stats is better than terminating.
+  }
+  children_.remove_if([child](const Stats& stats) { return &stats == child; });
+}
+
+shared_ptr<Stats> Stats::owner() {
+  for (auto stats = this; stats != nullptr; stats = stats->parent_) {
+    if (auto ret = stats->weak_from_this().lock()) {
+      return ret;
+    }
+  }
+  return nullptr;
+}
+
 void Stats::populate_flattened_stats(
     std::unordered_map<std::string, double>* const flattened_timers,
     std::unordered_map<std::string, uint64_t>* const flattened_counters) const {
@@ -313,6 +348,12 @@ void Stats::populate_flattened_stats(
   for (const auto& timer : timers_)
     (*flattened_timers)[timer.first] += timer.second;
   for (const auto& counter : counters_)
+    (*flattened_counters)[counter.first] += counter.second;
+
+  // Append the stats left by released children.
+  for (const auto& timer : released_timers_)
+    (*flattened_timers)[timer.first] += timer.second;
+  for (const auto& counter : released_counters_)
     (*flattened_counters)[counter.first] += counter.second;
 
   // Populate the stats from all of the children.

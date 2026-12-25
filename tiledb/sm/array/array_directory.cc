@@ -75,7 +75,8 @@ ArrayDirectory::ArrayDirectory(
     ArrayDirectoryMode mode)
     : resources_(resources)
     , uri_(uri.add_trailing_slash())
-    , stats_(resources_.get().vfs().stats()->create_child("ArrayDirectory"))
+    , stats_(
+          resources_.get().vfs().stats()->create_scoped_child("ArrayDirectory"))
     , timestamp_start_(timestamp_start)
     , timestamp_end_(timestamp_end)
     , mode_(mode)

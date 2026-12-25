@@ -1459,7 +1459,7 @@ class Subarray {
   /* ********************************* */
 
   /** The class stats. */
-  stats::Stats* stats_;
+  shared_ptr<stats::Stats> stats_;
 
   /** UID of the logger instance */
   inline static std::atomic<uint64_t> logger_id_ = 0;

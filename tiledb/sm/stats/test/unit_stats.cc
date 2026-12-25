@@ -37,7 +37,10 @@
 #include <tiledb/common/dynamic_memory/dynamic_memory.h>
 #include <tiledb/sm/stats/global_stats.h>
 
+#include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace tiledb::sm::stats;
 // redefine the globally defined name normally used in effort to have
@@ -135,5 +138,116 @@ TEST_CASE(
   // Stats should still be base level.
   pseudo_all_stats.dump(&dumped_stats);
   CHECK(dumped_stats == base_dumped_stats);
+}
+
+TEST_CASE("Stats: scoped child leaves its stats with the parent", "[stats]") {
+  auto root = make_shared<Stats>(HERE(), "root");
+  auto query = root->create_scoped_child("Query");
+  query->add_counter("a", 1);
+  query->create_child("Reader")->add_counter("b", 2);
+  auto before = root->dump(2, 0);
+  CHECK(before.find("\"root.Query.a\": 1") != std::string::npos);
+  CHECK(before.find("\"root.Query.Reader.b\": 2") != std::string::npos);
+
+  // The output does not change when the child goes away.
+  query.reset();
+  CHECK(root->dump(2, 0) == before);
+
+  // The own stats of the parent do not change either.
+  CHECK(root->counters()->empty());
+
+  // Live and destroyed children add up.
+  query = root->create_scoped_child("Query");
+  query->add_counter("a", 10);
+  CHECK(root->dump(2, 0).find("\"root.Query.a\": 11") != std::string::npos);
+
+  // Reset clears both.
+  root->reset();
+  CHECK(root->dump(2, 0).empty());
+  query.reset();
+  CHECK(root->dump(2, 0).empty());
+}
+
+TEST_CASE("Stats: scoped child keeps its parent alive", "[stats]") {
+  auto root = make_shared<Stats>(HERE(), "root");
+  auto query = root->create_scoped_child("Query");
+
+  // One child directly under a scoped child, one below a regular child of it.
+  auto subarray = query->create_scoped_child("Subarray");
+  auto nested = query->create_child("Writer")->create_scoped_child("Subarray");
+  query.reset();
+  subarray->add_counter("a", 1);
+  nested->add_counter("a", 2);
+  CHECK(subarray->parent()->parent() == root.get());
+
+  subarray.reset();
+  nested.reset();
+  auto dumped = root->dump(2, 0);
+  CHECK(dumped.find("\"root.Query.Subarray.a\": 1") != std::string::npos);
+  CHECK(
+      dumped.find("\"root.Query.Writer.Subarray.a\": 2") != std::string::npos);
+
+  // The root may go first.
+  query = root->create_scoped_child("Query");
+  root.reset();
+  query->add_counter("a", 1);
+  CHECK(!query->parent()->dump(2, 0).empty());
+}
+
+TEST_CASE("Stats: scoped child of a parent without an owner", "[stats]") {
+  // The parent cannot be kept alive, so it keeps the child until it is
+  // destroyed. The reference to the child may be released after that.
+  shared_ptr<Stats> subarray, nested;
+  Stats root("root");
+  {
+    Stats inner("inner");
+    subarray = inner.create_scoped_child("Subarray");
+    nested = subarray->create_scoped_child("Nested");
+  }
+  nested.reset();
+  subarray.reset();
+
+  subarray = root.create_scoped_child("Subarray");
+  subarray->add_counter("a", 1);
+  auto before = root.dump(2, 0);
+  subarray.reset();
+  CHECK(root.dump(2, 0) == before);
+}
+
+TEST_CASE("Stats: scoped children with concurrent dump and reset", "[stats]") {
+  auto root = make_shared<Stats>(HERE(), "root");
+  constexpr uint64_t num_threads = 4;
+  constexpr uint64_t num_children = 2000;
+
+  std::atomic<bool> done = false;
+  std::thread reader([&]() {
+    while (!done) {
+      root->dump(2, 0);
+      root->find_counter("missing");
+    }
+  });
+  std::vector<std::thread> writers;
+  for (uint64_t t = 0; t < num_threads; t++) {
+    writers.emplace_back([&]() {
+      for (uint64_t i = 0; i < num_children; i++) {
+        auto query = root->create_scoped_child("Query");
+        auto subarray = query->create_scoped_child("Subarray");
+        auto timer = subarray->start_timer("t");
+        query->add_counter("a", 1);
+      }
+    });
+  }
+  for (auto& writer : writers) {
+    writer.join();
+  }
+  done = true;
+  reader.join();
+
+  CHECK(
+      root->dump(2, 0).find(
+          "\"root.Query.a\": " + std::to_string(num_threads * num_children)) !=
+      std::string::npos);
+  root->reset();
+  CHECK(root->dump(2, 0).empty());
 }
 #endif  // #ifdef TILEDB_STATS

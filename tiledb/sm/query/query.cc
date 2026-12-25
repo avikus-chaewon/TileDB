@@ -98,7 +98,7 @@ Query::Query(
     optional<std::string> fragment_name,
     optional<uint64_t> memory_budget)
     : resources_(resources)
-    , stats_(resources_.stats().create_child("Query"))
+    , stats_(resources_.stats().create_scoped_child("Query"))
     , logger_(resources_.logger()->clone("Query", ++logger_id_))
     , query_memory_tracker_(resources_.memory_tracker_manager().create_tracker(
           get_effective_memory_budget(resources_.config(), memory_budget),
@@ -143,7 +143,7 @@ Query::Query(
     query_memory_tracker_->set_type(MemoryTrackerType::QUERY_WRITE);
   }
 
-  subarray_ = Subarray(array_, layout_, stats_, logger_);
+  subarray_ = Subarray(array_, layout_, stats_.get(), logger_);
 
   fragment_metadata_ = array->fragment_metadata();
 
@@ -1543,7 +1543,7 @@ void Query::set_subarray(const tiledb::sm::Subarray& subarray) {
 
 void Query::set_subarray_unsafe(const NDRange& subarray) {
   // Prepare a subarray object
-  Subarray sub(array_, layout_, stats_, logger_);
+  Subarray sub(array_, layout_, stats_.get(), logger_);
   if (!subarray.empty()) {
     auto dim_num = array_schema_->dim_num();
     for (unsigned d = 0; d < dim_num; ++d)
@@ -1634,7 +1634,7 @@ const Config& Query::config() const {
 }
 
 stats::Stats* Query::stats() const {
-  return stats_;
+  return stats_.get();
 }
 
 void Query::set_stats(const stats::StatsData& data) {
