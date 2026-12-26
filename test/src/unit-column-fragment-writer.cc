@@ -732,28 +732,13 @@ TEST_CASE_METHOD(
     }
   }
 
-  // Verify global order bounds via FragmentInfo
+  // Verify the tile count via FragmentInfo
   {
     tiledb::FragmentInfo fragment_info(ctx_, ARRAY_NAME);
     fragment_info.load();
 
     CHECK(fragment_info.fragment_num() == 1);
     CHECK(fragment_info.mbr_num(0) == 3);
-
-    for (uint32_t t = 0; t < 3; t++) {
-      auto lower = fragment_info.global_order_lower_bound(0, t);
-      auto upper = fragment_info.global_order_upper_bound(0, t);
-      CHECK(lower.size() == 1);  // 1 dimension
-      CHECK(upper.size() == 1);
-
-      int32_t expected_min = tile_coords[t].front();
-      int32_t expected_max = tile_coords[t].back();
-      int32_t actual_min, actual_max;
-      memcpy(&actual_min, lower[0].data(), sizeof(int32_t));
-      memcpy(&actual_max, upper[0].data(), sizeof(int32_t));
-      CHECK(actual_min == expected_min);
-      CHECK(actual_max == expected_max);
-    }
   }
 }
 
@@ -977,21 +962,6 @@ TEST_CASE_METHOD(
     CHECK(max_val == "world");
   }
 
-  // Verify var-size dimension d2 global order bounds via FragmentInfo
-  {
-    tiledb::FragmentInfo fragment_info(ctx_, ARRAY_NAME);
-    fragment_info.load();
-    // Check tile 0's d2 bounds: "aa" to "aj"
-    auto lower = fragment_info.global_order_lower_bound(0, 0);
-    auto upper = fragment_info.global_order_upper_bound(0, 0);
-    std::string lower_d2(
-        reinterpret_cast<const char*>(lower[1].data()), lower[1].size());
-    std::string upper_d2(
-        reinterpret_cast<const char*>(upper[1].data()), upper[1].size());
-    CHECK(lower_d2 == "aa");
-    CHECK(upper_d2 == "aj");
-  }
-
   // Read back and verify
   {
     tiledb::Array read_array(ctx_, ARRAY_NAME, TILEDB_READ);
@@ -1136,20 +1106,6 @@ TEST_CASE_METHOD(
 
     // Null count: 4 nulls (indices 1, 3, 6, 8)
     CHECK(loaded->get_tile_null_count("a", 0) == 4);
-  }
-
-  // Verify global order bounds
-  {
-    tiledb::FragmentInfo fragment_info(ctx_, ARRAY_NAME);
-    fragment_info.load();
-
-    auto lower = fragment_info.global_order_lower_bound(0, 0);
-    auto upper = fragment_info.global_order_upper_bound(0, 0);
-    int32_t actual_min, actual_max;
-    memcpy(&actual_min, lower[0].data(), sizeof(int32_t));
-    memcpy(&actual_max, upper[0].data(), sizeof(int32_t));
-    CHECK(actual_min == 0);
-    CHECK(actual_max == 9);
   }
 
   // Read back and verify

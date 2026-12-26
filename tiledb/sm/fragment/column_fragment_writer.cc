@@ -196,24 +196,10 @@ void ColumnFragmentWriter::write_tile(const WriterTileTuple& tile) {
       frag_meta_->append_tile_min_var(name, current_tile_idx_, tile.min());
       frag_meta_->append_tile_max_var(name, current_tile_idx_, tile.max());
     }
-
-    // For var-size sparse dimensions, append global order bounds directly.
-    if (!dense_ && is_dim) {
-      frag_meta_->append_tile_global_order_min_var(
-          name, current_tile_idx_, tile.global_order_min().value_or(ByteVec{}));
-      frag_meta_->append_tile_global_order_max_var(
-          name, current_tile_idx_, tile.global_order_max().value_or(ByteVec{}));
-    }
   } else {
     if (has_min_max_md && null_count != cell_num && !tile.min().empty()) {
       frag_meta_->set_tile_min(name, current_tile_idx_, tile.min());
       frag_meta_->set_tile_max(name, current_tile_idx_, tile.max());
-    }
-
-    // For fixed-size sparse dimensions, set global order bounds.
-    if (!dense_ && is_dim) {
-      frag_meta_->set_tile_global_order_bounds_fixed(
-          name, current_tile_idx_, tile);
     }
 
     const bool has_sum_md =

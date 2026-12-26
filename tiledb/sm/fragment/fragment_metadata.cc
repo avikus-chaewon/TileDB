@@ -57,7 +57,6 @@
 #include "tiledb/sm/tile/generic_tile_io.h"
 #include "tiledb/sm/tile/tile.h"
 #include "tiledb/sm/tile/tile_metadata_generator.h"
-#include "tiledb/sm/tile/writer_tile_tuple.h"
 #include "tiledb/storage_format/serialization/serializers.h"
 #include "tiledb/type/range/range.h"
 
@@ -297,28 +296,6 @@ void FragmentMetadata::set_tile_max_var(
   }
 }
 
-/**
- * Converts a buffer of `uint64_t` variable-length data sizes into a buffer
- * of `uint64_t` variable-length data offsets, in place.
- *
- * @return the total size of variable-length data
- */
-static uint64_t convert_sizes_to_offsets(
-    uint64_t cell_start, uint64_t acc, std::span<uint8_t> raw_offsets) {
-  const uint64_t num_offsets = raw_offsets.size() / sizeof(uint64_t);
-  uint64_t* offsets =
-      &reinterpret_cast<uint64_t*>(raw_offsets.data())[cell_start];
-
-  for (uint64_t i = cell_start; i < num_offsets; i++) {
-    auto size = *offsets;
-    *offsets = acc;
-    ++offsets;
-    acc += size;
-  }
-
-  return acc;
-}
-
 void FragmentMetadata::convert_tile_min_max_var_sizes_to_offsets(
     const std::string& name) {
   auto it = idx_map_.find(name);
@@ -326,22 +303,39 @@ void FragmentMetadata::convert_tile_min_max_var_sizes_to_offsets(
   auto idx = it->second;
 
   // Fix the min offsets.
-  const uint64_t min_var_total = convert_sizes_to_offsets(
-      tile_index_base_,
-      loaded_metadata_ptr_->tile_min_var_buffer()[idx].size(),
-      loaded_metadata_ptr_->tile_min_buffer()[idx]);
+  uint64_t offset = loaded_metadata_ptr_->tile_min_var_buffer()[idx].size();
+  auto offsets =
+      (uint64_t*)loaded_metadata_ptr_->tile_min_buffer()[idx].data() +
+      tile_index_base_;
+  for (uint64_t i = tile_index_base_;
+       i <
+       loaded_metadata_ptr_->tile_min_buffer()[idx].size() / sizeof(uint64_t);
+       i++) {
+    auto size = *offsets;
+    *offsets = offset;
+    offsets++;
+    offset += size;
+  }
 
   // Allocate min var data buffer.
-  loaded_metadata_ptr_->tile_min_var_buffer()[idx].resize(min_var_total);
+  loaded_metadata_ptr_->tile_min_var_buffer()[idx].resize(offset);
 
   // Fix the max offsets.
-  const uint64_t max_var_total = convert_sizes_to_offsets(
-      tile_index_base_,
-      loaded_metadata_ptr_->tile_max_var_buffer()[idx].size(),
-      loaded_metadata_ptr_->tile_max_buffer()[idx]);
+  offset = loaded_metadata_ptr_->tile_max_var_buffer()[idx].size();
+  offsets = (uint64_t*)loaded_metadata_ptr_->tile_max_buffer()[idx].data() +
+            tile_index_base_;
+  for (uint64_t i = tile_index_base_;
+       i <
+       loaded_metadata_ptr_->tile_max_buffer()[idx].size() / sizeof(uint64_t);
+       i++) {
+    auto size = *offsets;
+    *offsets = offset;
+    offsets++;
+    offset += size;
+  }
 
-  // Allocate max var data buffer.
-  loaded_metadata_ptr_->tile_max_var_buffer()[idx].resize(max_var_total);
+  // Allocate min var data buffer.
+  loaded_metadata_ptr_->tile_max_var_buffer()[idx].resize(offset);
 }
 
 /** Helper to append var data and store offset in one operation. */
@@ -380,163 +374,6 @@ void FragmentMetadata::append_tile_max_var(
       loaded_metadata_ptr_->tile_max_var_buffer()[idx],
       tid + tile_index_base_,
       max);
-}
-
-void FragmentMetadata::set_tile_global_order_bounds_fixed(
-    const std::string& dim_name,
-    uint64_t which_tile,
-    const WriterTileTuple& data) {
-  iassert(data.cell_num() > 0);
-
-  const auto dim = array_schema_->domain().get_dimension_index(dim_name);
-
-  const auto& tile_min = data.global_order_min();
-  iassert(tile_min.has_value());
-
-  const auto& tile_max = data.global_order_max();
-  iassert(tile_max.has_value());
-
-  const uint64_t tile = which_tile + tile_index_base_;
-
-  if (array_schema_->domain().dimensions()[dim]->var_size()) {
-    // NB: for now we set a length, and it will be updated to an offset
-    // via `convert_tile_global_order_bounds_sizes_to_offsets`,
-    // and then the var data will be written after that
-
-    uint64_t* min_sizes = reinterpret_cast<uint64_t*>(
-        loaded_metadata_ptr_->tile_global_order_min_buffer()[dim].data());
-    min_sizes[tile] = tile_min.value().size();
-
-    uint64_t* max_sizes = reinterpret_cast<uint64_t*>(
-        loaded_metadata_ptr_->tile_global_order_max_buffer()[dim].data());
-    max_sizes[tile] = tile_max.value().size();
-  } else {
-    const uint64_t fixed_size =
-        array_schema_->domain().dimensions()[dim]->cell_size();
-    iassert(tile_min.value().size() == fixed_size);
-    iassert(tile_max.value().size() == fixed_size);
-
-    const uint64_t offset = fixed_size * tile;
-
-    uint8_t* min_data =
-        loaded_metadata_ptr_->tile_global_order_min_buffer()[dim].data();
-    memcpy(&min_data[offset], tile_min.value().data(), fixed_size);
-
-    uint8_t* max_data =
-        loaded_metadata_ptr_->tile_global_order_max_buffer()[dim].data();
-    memcpy(&max_data[offset], tile_max.value().data(), fixed_size);
-  }
-
-  has_tile_global_order_bounds_ = true;
-}
-
-/**
- * Writes the variable-length part of the global order bounds into the fragment
- * metadata.
- *
- * The sequence of calls is
- * 1) set_tile_global_order_bounds_fixed
- * 2) convert_tile_global_order_bounds_sizes_to_offsets
- * 3) this
- */
-void FragmentMetadata::set_tile_global_order_bounds_var(
-    const std::string& dim_name, uint64_t wtile, const WriterTileTuple& data) {
-  const auto& tile_min = data.global_order_min();
-  iassert(tile_min.has_value());
-  const auto& tile_max = data.global_order_max();
-  iassert(tile_max.has_value());
-  set_tile_global_order_bounds_var(
-      dim_name, wtile, tile_min.value(), tile_max.value());
-}
-
-void FragmentMetadata::set_tile_global_order_bounds_var(
-    const std::string& dim_name,
-    uint64_t wtile,
-    const ByteVec& tile_min,
-    const ByteVec& tile_max) {
-  const auto dim = array_schema_->domain().get_dimension_index(dim_name);
-  if (!array_schema_->domain().dimensions()[dim]->var_size()) {
-    return;
-  }
-
-  const uint64_t tile = tile_index_base_ + wtile;
-
-  const uint64_t* min_offsets = reinterpret_cast<const uint64_t*>(
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[dim].data());
-  const uint64_t* max_offsets = reinterpret_cast<const uint64_t*>(
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[dim].data());
-
-  const uint64_t min_var_start = min_offsets[tile];
-  const uint64_t max_var_start = max_offsets[tile];
-
-  if (tile_min.size()) {
-    memcpy(
-        &loaded_metadata_ptr_
-             ->tile_global_order_min_var_buffer()[dim][min_var_start],
-        tile_min.data(),
-        tile_min.size());
-  }
-  if (tile_max.size()) {
-    memcpy(
-        &loaded_metadata_ptr_
-             ->tile_global_order_max_var_buffer()[dim][max_var_start],
-        tile_max.data(),
-        tile_max.size());
-  }
-}
-
-void FragmentMetadata::convert_tile_global_order_bounds_sizes_to_offsets(
-    const std::string& dim_name) {
-  // NB: this is dimensions only, so do not use `idx_map_`
-  const auto idx = array_schema_->domain().get_dimension_index(dim_name);
-
-  // Fix the min offsets.
-  const uint64_t min_var_total = convert_sizes_to_offsets(
-      tile_index_base_,
-      loaded_metadata_ptr_->tile_global_order_min_var_buffer()[idx].size(),
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[idx]);
-
-  // Allocate min var data buffer.
-  loaded_metadata_ptr_->tile_global_order_min_var_buffer()[idx].resize(
-      min_var_total);
-
-  // Fix the max offsets.
-  const uint64_t max_var_total = convert_sizes_to_offsets(
-      tile_index_base_,
-      loaded_metadata_ptr_->tile_global_order_max_var_buffer()[idx].size(),
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[idx]);
-
-  // Allocate max var data buffer.
-  loaded_metadata_ptr_->tile_global_order_max_var_buffer()[idx].resize(
-      max_var_total);
-}
-
-void FragmentMetadata::append_tile_global_order_min_var(
-    const std::string& dim_name, uint64_t tid, const ByteVec& min) {
-  const auto idx = array_schema_->domain().get_dimension_index(dim_name);
-  if (!array_schema_->domain().dimensions()[idx]->var_size()) {
-    return;
-  }
-  append_var_data(
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[idx],
-      loaded_metadata_ptr_->tile_global_order_min_var_buffer()[idx],
-      tid + tile_index_base_,
-      min);
-  has_tile_global_order_bounds_ = true;
-}
-
-void FragmentMetadata::append_tile_global_order_max_var(
-    const std::string& dim_name, uint64_t tid, const ByteVec& max) {
-  const auto idx = array_schema_->domain().get_dimension_index(dim_name);
-  if (!array_schema_->domain().dimensions()[idx]->var_size()) {
-    return;
-  }
-  append_var_data(
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[idx],
-      loaded_metadata_ptr_->tile_global_order_max_var_buffer()[idx],
-      tid + tile_index_base_,
-      max);
-  has_tile_global_order_bounds_ = true;
 }
 
 void FragmentMetadata::set_tile_sum(
@@ -1395,26 +1232,6 @@ void FragmentMetadata::store_v15_or_higher(
     offset += nbytes;
   }
 
-  if (!dense_ &&
-      version_ >= constants::fragment_metadata_optional_section_version) {
-    const auto num_dims = array_schema_->dim_num();
-    // Store global order mins
-    gt_offsets_.tile_global_order_min_offsets_.resize(num_dims);
-    for (unsigned i = 0; i < num_dims; ++i) {
-      gt_offsets_.tile_global_order_min_offsets_[i] = offset;
-      store_tile_global_order_mins(i, encryption_key, &nbytes);
-      offset += nbytes;
-    }
-
-    // Store global order maxs
-    gt_offsets_.tile_global_order_max_offsets_.resize(num_dims);
-    for (unsigned i = 0; i < num_dims; ++i) {
-      gt_offsets_.tile_global_order_max_offsets_[i] = offset;
-      store_tile_global_order_maxs(i, encryption_key, &nbytes);
-      offset += nbytes;
-    }
-  }
-
   // Store sums
   gt_offsets_.tile_sum_offsets_.resize(num);
   for (unsigned int i = 0; i < num; ++i) {
@@ -1492,16 +1309,6 @@ void FragmentMetadata::set_num_tiles(uint64_t num_tiles) {
       if (array_schema_->is_nullable(it.first))
         loaded_metadata_ptr_->tile_null_counts()[i].resize(num_tiles, 0);
     }
-
-    // Sparse arrays also store the global order lower/upper bounds
-    if (!array_schema_->dense() && is_dim) {
-      const unsigned dimension =
-          array_schema_->domain().get_dimension_index(it.first);
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[dimension].resize(
-          num_tiles * cell_size, 0);
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[dimension].resize(
-          num_tiles * cell_size, 0);
-    }
   }
 
   if (!dense_) {
@@ -1545,16 +1352,6 @@ void FragmentMetadata::reserve_num_tiles(uint64_t num_tiles) {
 
       if (array_schema_->is_nullable(it.first))
         loaded_metadata_ptr_->tile_null_counts()[i].reserve(num_tiles);
-    }
-
-    // Sparse arrays also store the global order lower/upper bounds
-    if (!array_schema_->dense() && is_dim) {
-      const unsigned dimension =
-          array_schema_->domain().get_dimension_index(it.first);
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[dimension].reserve(
-          num_tiles * cell_size);
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[dimension].reserve(
-          num_tiles * cell_size);
     }
   }
 }
@@ -1970,10 +1767,6 @@ void FragmentMetadata::write_footer(Serializer& serializer) const {
   write_file_var_sizes(serializer);
   write_file_validity_sizes(serializer);
   write_generic_tile_offsets(serializer);
-
-  if (version_ >= constants::fragment_metadata_optional_section_version) {
-    write_optional_sections(serializer);
-  }
 }
 
 /* ****************************** */
@@ -2724,45 +2517,6 @@ void FragmentMetadata::load_generic_tile_offsets_v16_or_higher(
   gt_offsets_.processed_conditions_offsets_ = deserializer.read<uint64_t>();
 }
 
-void FragmentMetadata::load_optional_sections(Deserializer& deserializer) {
-  auto count = deserializer.read<uint32_t>();
-
-  for (uint32_t i = 0; i < count; i++) {
-    auto identifier = deserializer.read<OptionalSectionIdentifier>();
-    auto data_size = deserializer.read<uint32_t>();
-    switch (identifier) {
-      case OptionalSectionIdentifier::tile_global_order_offsets:
-        if (data_size != 2 * array_schema_->dim_num() * sizeof(uint64_t)) {
-          throw FragmentMetadataStatusException(
-              "Invalid size of tile global order bound offsets optional "
-              "section. This might indicate a corrupted fragment metadata "
-              "file.");
-        }
-        load_tile_global_order_offsets(deserializer);
-        has_tile_global_order_bounds_ = true;
-        break;
-      default:
-        // Ignore unknown optional sections per the storage format spec.
-        deserializer.skip(data_size);
-        break;
-    }
-  }
-}
-
-void FragmentMetadata::load_tile_global_order_offsets(
-    Deserializer& deserializer) {
-  // Load offsets for the tile global order bounds
-  const auto num_dims = array_schema_->dim_num();
-  gt_offsets_.tile_global_order_min_offsets_.resize(num_dims);
-  gt_offsets_.tile_global_order_max_offsets_.resize(num_dims);
-  deserializer.read(
-      gt_offsets_.tile_global_order_min_offsets_.data(),
-      num_dims * sizeof(uint64_t));
-  deserializer.read(
-      gt_offsets_.tile_global_order_max_offsets_.data(),
-      num_dims * sizeof(uint64_t));
-}
-
 void FragmentMetadata::load_array_schema_name(Deserializer& deserializer) {
   uint64_t size = 0;
   size = deserializer.read<uint64_t>();
@@ -2909,10 +2663,6 @@ void FragmentMetadata::load_footer(
 
   load_generic_tile_offsets(deserializer);
 
-  if (version_ >= constants::fragment_metadata_optional_section_version) {
-    load_optional_sections(deserializer);
-  }
-
   // If the footer_size is not set lets calculate from how much of the
   // buffer we read
   if (footer_size_ == 0) {
@@ -3011,31 +2761,6 @@ void FragmentMetadata::write_generic_tile_offsets(
 
   if (version_ >= 16) {
     serializer.write<uint64_t>(gt_offsets_.processed_conditions_offsets_);
-  }
-}
-
-void FragmentMetadata::write_optional_sections(Serializer& serializer) const {
-  uint32_t count = 0;
-
-  if (has_tile_global_order_bounds_) {
-    count++;
-  }
-
-  serializer.write(count);
-
-  if (has_tile_global_order_bounds_) {
-    serializer.write(OptionalSectionIdentifier::tile_global_order_offsets);
-    const auto num_dims = array_schema_->dim_num();
-    serializer.write<uint32_t>(2 * num_dims * sizeof(uint64_t));
-
-    iassert(gt_offsets_.tile_global_order_min_offsets_.size() == num_dims);
-    serializer.write(
-        gt_offsets_.tile_global_order_min_offsets_.data(),
-        gt_offsets_.tile_global_order_min_offsets_.size() * sizeof(uint64_t));
-    iassert(gt_offsets_.tile_global_order_max_offsets_.size() == num_dims);
-    serializer.write(
-        gt_offsets_.tile_global_order_max_offsets_.data(),
-        gt_offsets_.tile_global_order_max_offsets_.size() * sizeof(uint64_t));
   }
 }
 
@@ -3379,70 +3104,6 @@ void FragmentMetadata::write_tile_maxs(unsigned idx, Serializer& serializer) {
     serializer.write(
         &loaded_metadata_ptr_->tile_max_var_buffer()[idx][0],
         tile_maxs_var_buffer_size);
-  }
-}
-
-void FragmentMetadata::store_tile_global_order_mins(
-    unsigned dim, const EncryptionKey& encryption_key, uint64_t* nbytes) {
-  SizeComputationSerializer size_computation_serializer;
-  write_tile_global_order_mins(dim, size_computation_serializer);
-
-  auto tile{WriterTile::from_generic(
-      size_computation_serializer.size(), memory_tracker_)};
-
-  Serializer serializer(tile->data(), tile->size());
-  write_tile_global_order_mins(dim, serializer);
-  write_generic_tile_to_file(encryption_key, tile, nbytes);
-
-  resources_->stats().add_counter("write_global_order_mins_size", *nbytes);
-}
-
-void FragmentMetadata::write_tile_global_order_mins(
-    unsigned dim, Serializer& serializer) {
-  const auto& fixedPart =
-      loaded_metadata_ptr_->tile_global_order_min_buffer()[dim];
-  const auto& varPart =
-      loaded_metadata_ptr_->tile_global_order_min_var_buffer()[dim];
-  serializer.write(fixedPart.size());
-  serializer.write(varPart.size());
-
-  if (!fixedPart.empty()) {
-    serializer.write(fixedPart.data(), fixedPart.size());
-  }
-  if (!varPart.empty()) {
-    serializer.write(varPart.data(), varPart.size());
-  }
-}
-
-void FragmentMetadata::store_tile_global_order_maxs(
-    unsigned dim, const EncryptionKey& encryption_key, uint64_t* nbytes) {
-  SizeComputationSerializer size_computation_serializer;
-  write_tile_global_order_maxs(dim, size_computation_serializer);
-
-  auto tile{WriterTile::from_generic(
-      size_computation_serializer.size(), memory_tracker_)};
-
-  Serializer serializer(tile->data(), tile->size());
-  write_tile_global_order_maxs(dim, serializer);
-  write_generic_tile_to_file(encryption_key, tile, nbytes);
-
-  resources_->stats().add_counter("write_global_order_maxs_size", *nbytes);
-}
-
-void FragmentMetadata::write_tile_global_order_maxs(
-    unsigned dim, Serializer& serializer) {
-  const auto& fixedPart =
-      loaded_metadata_ptr_->tile_global_order_max_buffer()[dim];
-  const auto& varPart =
-      loaded_metadata_ptr_->tile_global_order_max_var_buffer()[dim];
-  serializer.write(fixedPart.size());
-  serializer.write(varPart.size());
-
-  if (!fixedPart.empty()) {
-    serializer.write(fixedPart.data(), fixedPart.size());
-  }
-  if (!varPart.empty()) {
-    serializer.write(varPart.data(), varPart.size());
   }
 }
 
